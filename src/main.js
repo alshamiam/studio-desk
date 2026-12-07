@@ -214,16 +214,26 @@ function conflictsFor(tid, slot) {
 
 /* ---------- data: load + realtime ---------- */
 let loadSeq = 0;
+// The API returns at most 1000 rows per request, so read big tables page by page (in a fixed order) until none are left.
+async function fetchAll(query, size = 1000) {
+  const out = [];
+  for (let from = 0; ; from += size) {
+    const { data, error } = await query().range(from, from + size - 1);
+    if (error) return { data: null, error };
+    out.push(...data);
+    if (data.length < size) return { data: out, error: null };
+  }
+}
 async function loadAll() {
   const seq = ++loadSeq;
   const q = await Promise.all([
-    sb.from('teachers').select('*'), sb.from('students').select('*'), sb.from('packages').select('*'),
-    sb.from('lessons').select('id,package_id,lesson_date,status,note,start_time,dur'), sb.from('slots').select('*'),
+    sb.from('teachers').select('*'), fetchAll(() => sb.from('students').select('*').order('id')), fetchAll(() => sb.from('packages').select('*').order('id')),
+    fetchAll(() => sb.from('lessons').select('id,package_id,lesson_date,status,note,start_time,dur').order('id')), fetchAll(() => sb.from('slots').select('*').order('id')),
     sb.from('settings').select('*').maybeSingle(),
     isAdmin() ? sb.from('profiles').select('*').order('created_at') : Promise.resolve({ data: [] }),
-    isAdmin() ? sb.from('payments').select('*').order('created_at', { ascending: false }) : Promise.resolve({ data: [] }),
+    isAdmin() ? fetchAll(() => sb.from('payments').select('*').order('created_at', { ascending: false }).order('id')) : Promise.resolve({ data: [] }),
   ]);
-  const ex = isAdmin() ? await sb.from('expenses').select('*').order('spent_on', { ascending: false }).order('created_at', { ascending: false }) : { data: [] };
+  const ex = isAdmin() ? await fetchAll(() => sb.from('expenses').select('*').order('spent_on', { ascending: false }).order('created_at', { ascending: false }).order('id')) : { data: [] };
   if (ex.error) console.error(ex.error);
   if (seq !== loadSeq) return;
   const bad = q.find(r => r.error); if (bad) { console.error(bad.error); toast('Could not load the studio data. Refresh to try again.'); return; }
